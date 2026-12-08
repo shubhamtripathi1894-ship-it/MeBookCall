@@ -28,12 +28,17 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
@@ -72,9 +77,32 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#171208"));
+
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#0D0A04"));
-        setContentView(webView, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(webView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        setContentView(root, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            getWindow().setStatusBarColor(Color.parseColor("#171208"));
+            getWindow().setNavigationBarColor(Color.parseColor("#171208"));
+        }
+        WindowInsetsControllerCompat insetsController = new WindowInsetsControllerCompat(getWindow(), root);
+        insetsController.setAppearanceLightStatusBars(false);
+        insetsController.setAppearanceLightNavigationBars(false);
+
+        // Status bar, Notch aur Navigation bar se takrane se bachane ke liye Safe Padding:
+        ViewCompat.setOnApplyWindowInsetsListener(root, (v, windowInsets) -> {
+            Insets sysBars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+            );
+            Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+            int bottom = Math.max(sysBars.bottom, ime.bottom);
+            v.setPadding(sysBars.left, sysBars.top, sysBars.right, bottom);
+            return WindowInsetsCompat.CONSUMED;
+        });
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -256,7 +284,14 @@ public class MainActivity extends AppCompatActivity {
 
                 LinearLayout box = new LinearLayout(MainActivity.this);
                 box.setOrientation(LinearLayout.VERTICAL);
-                box.setBackgroundColor(Color.parseColor("#0D0A04"));
+                box.setBackgroundColor(Color.parseColor("#171208"));
+
+                ViewCompat.setOnApplyWindowInsetsListener(box, (v, windowInsets) -> {
+                    Insets sb = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+                    Insets im = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+                    v.setPadding(sb.left, sb.top, sb.right, Math.max(sb.bottom, im.bottom));
+                    return WindowInsetsCompat.CONSUMED;
+                });
 
                 LinearLayout bar = new LinearLayout(MainActivity.this);
                 bar.setOrientation(LinearLayout.HORIZONTAL);
