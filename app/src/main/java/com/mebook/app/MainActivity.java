@@ -50,6 +50,11 @@ public class MainActivity extends AppCompatActivity {
     private static final int PERMISSION_REQ_CODE = 101;
     private static final int GEO_PERMISSION_REQ_CODE = 102;
 
+    private String cleanBrowserUserAgent(String ua) {
+        if (ua == null) return "";
+        return ua.replace("; wv", "").replaceAll("Version/\\d+\\.\\d+\\s*", "");
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -85,10 +90,8 @@ public class MainActivity extends AppCompatActivity {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         }
 
-        String ua = settings.getUserAgentString();
-        if (ua != null) {
-            settings.setUserAgentString(ua.replace("; wv", ""));
-        }
+        settings.setUserAgentString(cleanBrowserUserAgent(settings.getUserAgentString()));
+
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -104,6 +107,9 @@ public class MainActivity extends AppCompatActivity {
                     if (activeAuthDialog != null && activeAuthDialog.isShowing()) {
                         try { activeAuthDialog.dismiss(); } catch (Exception ignored) {}
                         activeAuthDialog = null;
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
                     }
                 });
                 pushTokenToWeb();
@@ -153,8 +159,12 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+                }
                 if (url != null && url.contains("mebook-rho.vercel.app")) {
                     pushTokenToWeb();
+                    injectAuthFix(view);
                 }
             }
 
@@ -162,7 +172,7 @@ public class MainActivity extends AppCompatActivity {
             public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
                 if (req != null && req.isForMainFrame()) {
                     String html = "<html><body style='background:#0d0a04;color:#fff8e6;font-family:system-ui;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;text-align:center'>"
-                        + "<h2 style='color:#f5d76e'>MeBook</h2><p>Internet check karein aur Retry dabayein.</p>"
+                        + "<h2 style='color:#f5d76e'>MeBook</h2><p>Please check your internet connection and tap Retry.</p>"
                         + "<button onclick=\"location.href='https://mebook-rho.vercel.app/'\" style='background:#f5d76e;color:#1a1200;border:0;padding:12px 24px;border-radius:12px;font-weight:700;font-size:15px'>Retry</button></body></html>";
                     view.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
                 }
@@ -238,9 +248,8 @@ public class MainActivity extends AppCompatActivity {
                 }
                 popSettings.setSupportMultipleWindows(false);
                 popSettings.setJavaScriptCanOpenWindowsAutomatically(true);
+                popSettings.setUserAgentString(cleanBrowserUserAgent(popSettings.getUserAgentString()));
 
-                String popUa = popSettings.getUserAgentString();
-                if (popUa != null) popSettings.setUserAgentString(popUa.replace("; wv", ""));
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                     cm.setAcceptThirdPartyCookies(popView, true);
                 }
@@ -323,13 +332,11 @@ public class MainActivity extends AppCompatActivity {
                     @Override
                     public void onPageFinished(WebView v, String url) {
                         super.onPageFinished(v, url);
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                            try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+                        }
                         if (hasVisitedAuth && url != null && url.contains("mebook-rho.vercel.app")) {
                             if (dialog.isShowing()) dialog.dismiss();
-                        } else if (hasVisitedAuth && url != null && url.contains("/__/auth/handler")) {
-                            // Backup close sirf 8 second baad agar onCloseWindow ya setCurrentUserUid na chale
-                            v.postDelayed(() -> {
-                                if (dialog.isShowing()) dialog.dismiss();
-                            }, 8000);
                         }
                     }
                 });
@@ -349,6 +356,43 @@ public class MainActivity extends AppCompatActivity {
                       + "&acceptCall=" + Uri.encode(acceptCall != null ? acceptCall : "");
         }
         webView.loadUrl(startUrl);
+    }
+
+    private void injectAuthFix(WebView view) {
+        String js = "(function(){"
+            + "if(window._mbNativeAuthFix)return;window._mbNativeAuthFix=true;"
+            + "if(typeof auth!=='undefined'&&auth){"
+            + "  auth.getRedirectResult().then(function(r){if(r&&r.user&&typeof showUp==='function')showUp(100,'Welcome!');}).catch(function(e){var er=document.getElementById('err');if(er&&e&&e.message)er.innerText=e.message;});"
+            + "  window.loginGoogle=function(){var er=document.getElementById('err');if(er)er.innerText='Opening Google Sign-In...';var p=new firebase.auth.GoogleAuthProvider();p.setCustomParameters({prompt:'select_account'});auth.signInWithRedirect(p).catch(function(e){if(er)er.innerText=e.message;});};"
+            + "  window.loginFacebook=function(){var er=document.getElementById('err');if(er)er.innerText='Opening Facebook Sign-In...';auth.signInWithRedirect(new firebase.auth.FacebookAuthProvider()).catch(function(e){if(er)er.innerText=e.message;});};"
+            + "}"
+            + "function addEmailBox(){"
+            + "  if(typeof user!=='undefined'&&user)return;"
+            + "  var er=document.getElementById('err');if(!er||document.getElementById('mbNativeEmailBox'))return;"
+            + "  var card=er.closest('.card')||er.parentElement;if(!card)return;"
+            + "  var d=document.createElement('div');d.id='mbNativeEmailBox';"
+            + "  d.style.cssText='margin-top:12px;padding-top:12px;border-top:1px solid #2b220d';"
+            + "  d.innerHTML='<div style=\"font-size:13px;font-weight:700;color:#f5d76e;margin-bottom:6px\">Email & Password Login</div>'"
+            + "    +'<input id=\"mbEmIn\" type=\"email\" placeholder=\"Email\">'"
+            + "    +'<input id=\"mbPwIn\" type=\"password\" placeholder=\"Password (min 6 chars)\">'"
+            + "    +'<div style=\"display:flex;gap:8px;margin-top:10px\">'"
+            + "    +'<button type=\"button\" id=\"mbEmBtn1\" class=\"gold\" style=\"margin-top:0;flex:1\">Sign In</button>'"
+            + "    +'<button type=\"button\" id=\"mbEmBtn2\" class=\"out\" style=\"margin-top:0;flex:1\">Create Account</button></div>';"
+            + "  card.appendChild(d);"
+            + "  document.getElementById('mbEmBtn1').onclick=function(){var em=(document.getElementById('mbEmIn').value||'').trim(),pw=document.getElementById('mbPwIn').value||'';if(!em||!pw){er.innerText='Enter email and password';return;}er.innerText='Signing in...';auth.signInWithEmailAndPassword(em,pw).catch(function(e){er.innerText=e.message;});};"
+            + "  document.getElementById('mbEmBtn2').onclick=function(){var em=(document.getElementById('mbEmIn').value||'').trim(),pw=document.getElementById('mbPwIn').value||'';if(!em||pw.length<6){er.innerText='Enter email & min 6-char password';return;}er.innerText='Creating account...';auth.createUserWithEmailAndPassword(em,pw).catch(function(e){er.innerText=e.message;});};"
+            + "}"
+            + "addEmailBox();setInterval(addEmailBox,700);"
+            + "})();";
+        view.evaluateJavascript(js, null);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+        }
     }
 
     private void pushTokenToWeb() {
@@ -465,7 +509,9 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) {
+        if (activeAuthDialog != null && activeAuthDialog.isShowing()) {
+            activeAuthDialog.dismiss();
+        } else if (webView != null && webView.canGoBack()) {
             webView.goBack();
         } else {
             super.onBackPressed();
