@@ -41,6 +41,7 @@ import java.util.List;
 public class MainActivity extends AppCompatActivity {
 
     private WebView webView;
+    private Dialog activeAuthDialog;
     private ValueCallback<Uri[]> uploadMessage;
     private GeolocationPermissions.Callback geoCallback;
     private String geoOrigin;
@@ -99,6 +100,12 @@ public class MainActivity extends AppCompatActivity {
             public void setCurrentUserUid(String uid) {
                 if (uid == null || uid.isEmpty()) return;
                 getSharedPreferences("mebook_prefs", MODE_PRIVATE).edit().putString("uid", uid).apply();
+                runOnUiThread(() -> {
+                    if (activeAuthDialog != null && activeAuthDialog.isShowing()) {
+                        try { activeAuthDialog.dismiss(); } catch (Exception ignored) {}
+                        activeAuthDialog = null;
+                    }
+                });
                 pushTokenToWeb();
             }
 
@@ -229,7 +236,7 @@ public class MainActivity extends AppCompatActivity {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                     popSettings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
                 }
-                popSettings.setSupportMultipleWindows(true);
+                popSettings.setSupportMultipleWindows(false);
                 popSettings.setJavaScriptCanOpenWindowsAutomatically(true);
 
                 String popUa = popSettings.getUserAgentString();
@@ -265,7 +272,9 @@ public class MainActivity extends AppCompatActivity {
 
                 final Dialog dialog = new Dialog(MainActivity.this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
                 dialog.setContentView(box);
+                activeAuthDialog = dialog;
                 dialog.setOnDismissListener(d -> {
+                    if (activeAuthDialog == dialog) activeAuthDialog = null;
                     try { popView.stopLoading(); popView.destroy(); } catch (Exception ignored) {}
                 });
                 closeBtn.setOnClickListener(v -> {
@@ -306,15 +315,21 @@ public class MainActivity extends AppCompatActivity {
                         if (url != null && (url.contains("accounts.google.") || url.contains("google.com/signin") || url.contains("facebook.com") || url.contains("fb.com"))) {
                             hasVisitedAuth = true;
                         }
+                        if (hasVisitedAuth && url != null && url.contains("/__/auth/handler")) {
+                            runOnUiThread(() -> title.setText("Completing login, please wait..."));
+                        }
                     }
 
                     @Override
                     public void onPageFinished(WebView v, String url) {
                         super.onPageFinished(v, url);
-                        if (hasVisitedAuth && url != null && (url.contains("/__/auth/handler") || url.contains("mebook-rho.vercel.app"))) {
+                        if (hasVisitedAuth && url != null && url.contains("mebook-rho.vercel.app")) {
+                            if (dialog.isShowing()) dialog.dismiss();
+                        } else if (hasVisitedAuth && url != null && url.contains("/__/auth/handler")) {
+                            // Backup close sirf 8 second baad agar onCloseWindow ya setCurrentUserUid na chale
                             v.postDelayed(() -> {
                                 if (dialog.isShowing()) dialog.dismiss();
-                            }, 1200);
+                            }, 8000);
                         }
                     }
                 });
