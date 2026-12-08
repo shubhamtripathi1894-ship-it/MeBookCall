@@ -1,25 +1,41 @@
 package com.mebook.app;
 
 import android.Manifest;
+import android.app.Dialog;
+import android.app.NotificationManager;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Message;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import com.google.firebase.messaging.FirebaseMessaging;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -38,43 +54,74 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        // 1. कैमरा, माइक, लोकेशन और नोटिफिकेशन परमिशन फोन से मांगें
         requestAllAppPermissions();
 
+        if (Build.VERSION.SDK_INT >= 34) {
+            SharedPreferences sp = getSharedPreferences("mebook_prefs", MODE_PRIVATE);
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null && !nm.canUseFullScreenIntent() && !sp.getBoolean("asked_fsi", false)) {
+                sp.edit().putBoolean("asked_fsi", true).apply();
+                try {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:" + getPackageName())));
+                } catch (Exception ignored) {}
+            }
+        }
+
         webView = new WebView(this);
-        setContentView(webView);
+        webView.setBackgroundColor(Color.parseColor("#0D0A04"));
+        setContentView(webView, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
+        settings.setSupportMultipleWindows(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
         settings.setGeolocationEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setAllowFileAccess(true);
         settings.setAllowContentAccess(true);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
 
-        // Google Login WebView में बिना ब्लॉक हुए चलने के लिए
         String ua = settings.getUserAgentString();
         if (ua != null) {
             settings.setUserAgentString(ua.replace("; wv", ""));
         }
-        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
+            cm.setAcceptThirdPartyCookies(webView, true);
         }
 
-        // 2. आपके HTML के window.MeBookAndroid ब्रिज को कनेक्ट किया
         webView.addJavascriptInterface(new Object() {
             @JavascriptInterface
             public void setCurrentUserUid(String uid) {
-                // User UID received from HTML
+                if (uid == null || uid.isEmpty()) return;
+                getSharedPreferences("mebook_prefs", MODE_PRIVATE).edit().putString("uid", uid).apply();
+                pushTokenToWeb();
+            }
+
+            @JavascriptInterface
+            public int getVersionCode() {
+                return 8;
             }
         }, "MeBookAndroid");
+
+        webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            } catch (Exception ignored) {}
+        });
 
         webView.setWebViewClient(new WebViewClient() {
             private boolean handleUrl(String url) {
                 if (url == null) return false;
+                if (url.toLowerCase().contains(".pdf")) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                        return true;
+                    } catch (Exception ignored) {}
+                }
                 if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("file://")) {
                     return false;
                 }
@@ -94,61 +141,210 @@ public class MainActivity extends AppCompatActivity {
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
                 return handleUrl(url);
             }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                if (url != null && url.contains("mebook-rho.vercel.app")) {
+                    pushTokenToWeb();
+                }
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
+                if (req != null && req.isForMainFrame()) {
+                    String html = "<html><body style='background:#0d0a04;color:#fff8e6;font-family:system-ui;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;text-align:center'>"
+                        + "<h2 style='color:#f5d76e'>MeBook</h2><p>Internet check karein aur Retry dabayein.</p>"
+                        + "<button onclick=\"location.href='https://mebook-rho.vercel.app/'\" style='background:#f5d76e;color:#1a1200;border:0;padding:12px 24px;border-radius:12px;font-weight:700;font-size:15px'>Retry</button></body></html>";
+                    view.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
+                }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    recreate();
+                    return true;
+                }
+                return false;
+            }
         });
 
         webView.setWebChromeClient(new WebChromeClient() {
-            // 3. Audio/Video Call (WebRTC) और QR Scanner के लिए कैमरा-माइक की अनुमति
             @Override
             public void onPermissionRequest(final PermissionRequest request) {
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        request.grant(request.getResources());
-                    }
-                });
+                runOnUiThread(() -> request.grant(request.getResources()));
             }
 
-            // 4. WebView के अंदर GPS Location Allow करना
             @Override
             public void onGeolocationPermissionsShowPrompt(final String origin, final GeolocationPermissions.Callback callback) {
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        boolean hasFine = ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
-                        boolean hasCoarse = ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
-                        if (hasFine || hasCoarse) {
-                            callback.invoke(origin, true, false);
-                        } else {
-                            geoOrigin = origin;
-                            geoCallback = callback;
-                            ActivityCompat.requestPermissions(MainActivity.this,
-                                    new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION},
-                                    GEO_PERMISSION_REQ_CODE);
-                        }
+                runOnUiThread(() -> {
+                    boolean hasFine = ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+                    boolean hasCoarse = ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+                    if (hasFine || hasCoarse) {
+                        callback.invoke(origin, true, false);
+                    } else {
+                        geoOrigin = origin;
+                        geoCallback = callback;
+                        ActivityCompat.requestPermissions(MainActivity.this,
+                                new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION},
+                                GEO_PERMISSION_REQ_CODE);
                     }
                 });
             }
 
-            // 5. Photo/Video/File Upload के लिए फोन की गैलरी खोलने की अनुमति
             @Override
-            public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
                 if (uploadMessage != null) {
                     uploadMessage.onReceiveValue(null);
                 }
                 uploadMessage = filePathCallback;
-                Intent intent = fileChooserParams.createIntent();
+                Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                String[] accepts = fileChooserParams != null ? fileChooserParams.getAcceptTypes() : null;
+                if (accepts != null && accepts.length == 1 && "image/*".equals(accepts[0])) {
+                    intent.setType("image/*");
+                } else {
+                    intent.setType("*/*");
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/*", "application/pdf"});
+                }
                 try {
-                    startActivityForResult(intent, FILECHOOSER_RESULTCODE);
+                    startActivityForResult(Intent.createChooser(intent, "Select Photo, Video or PDF"), FILECHOOSER_RESULTCODE);
                 } catch (Exception e) {
                     uploadMessage = null;
                     return false;
                 }
                 return true;
             }
+
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                WebView popView = new WebView(MainActivity.this);
+                popView.setBackgroundColor(Color.parseColor("#0D0A04"));
+                WebSettings popSettings = popView.getSettings();
+                popSettings.setJavaScriptEnabled(true);
+                popSettings.setDomStorageEnabled(true);
+                popSettings.setDatabaseEnabled(true);
+                popSettings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                popSettings.setSupportMultipleWindows(true);
+                popSettings.setJavaScriptCanOpenWindowsAutomatically(true);
+
+                String popUa = popSettings.getUserAgentString();
+                if (popUa != null) popSettings.setUserAgentString(popUa.replace("; wv", ""));
+                cm.setAcceptThirdPartyCookies(popView, true);
+
+                LinearLayout box = new LinearLayout(MainActivity.this);
+                box.setOrientation(LinearLayout.VERTICAL);
+                box.setBackgroundColor(Color.parseColor("#0D0A04"));
+
+                LinearLayout bar = new LinearLayout(MainActivity.this);
+                bar.setOrientation(LinearLayout.HORIZONTAL);
+                bar.setBackgroundColor(Color.parseColor("#171208"));
+                bar.setPadding(24, 18, 24, 18);
+                bar.setGravity(Gravity.CENTER_VERTICAL);
+
+                TextView title = new TextView(MainActivity.this);
+                title.setText("MeBook Secure Login");
+                title.setTextColor(Color.parseColor("#F5D76E"));
+                title.setTextSize(15);
+                bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                Button closeBtn = new Button(MainActivity.this);
+                closeBtn.setText("Close");
+                closeBtn.setTextColor(Color.WHITE);
+                closeBtn.setBackgroundColor(Color.parseColor("#A83232"));
+                bar.addView(closeBtn);
+
+                box.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                box.addView(popView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+                final Dialog dialog = new Dialog(MainActivity.this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+                dialog.setContentView(box);
+                dialog.setOnDismissListener(d -> {
+                    try { popView.stopLoading(); popView.destroy(); } catch (Exception ignored) {}
+                });
+                closeBtn.setOnClickListener(v -> {
+                    if (dialog.isShowing()) dialog.dismiss();
+                });
+                dialog.show();
+
+                popView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception ignored) {}
+                });
+
+                popView.setWebChromeClient(new WebChromeClient() {
+                    @Override
+                    public void onCloseWindow(WebView window) {
+                        if (dialog.isShowing()) dialog.dismiss();
+                    }
+                });
+
+                popView.setWebViewClient(new WebViewClient() {
+                    private boolean hasVisitedAuth = false;
+
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                        String u = req.getUrl().toString();
+                        if (u.startsWith("tel:") || u.startsWith("mailto:") || u.startsWith("whatsapp:") || u.toLowerCase().contains(".pdf")) {
+                            try {
+                                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u)));
+                                if (dialog.isShowing()) dialog.dismiss();
+                                return true;
+                            } catch (Exception ignored) {}
+                        }
+                        return false;
+                    }
+
+                    @Override
+                    public void onPageStarted(WebView v, String url, Bitmap favicon) {
+                        super.onPageStarted(v, url, favicon);
+                        if (url != null && (url.contains("accounts.google.") || url.contains("google.com/signin") || url.contains("facebook.com") || url.contains("fb.com"))) {
+                            hasVisitedAuth = true;
+                        }
+                    }
+
+                    @Override
+                    public void onPageFinished(WebView v, String url) {
+                        super.onPageFinished(v, url);
+                        if (hasVisitedAuth && url != null && (url.contains("/__/auth/handler") || url.contains("mebook-rho.vercel.app"))) {
+                            v.postDelayed(() -> {
+                                if (dialog.isShowing()) dialog.dismiss();
+                            }, 1200);
+                        }
+                    }
+                });
+
+                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                transport.setWebView(popView);
+                resultMsg.sendToTarget();
+                return true;
+            }
         });
 
-        // 6. आपका Vercel लाइव ऐप लोड करना
-        webView.loadUrl("https://mebook-rho.vercel.app/");
+        String startUrl = "https://mebook-rho.vercel.app/";
+        String openChat = getIntent().getStringExtra("openChat");
+        String acceptCall = getIntent().getStringExtra("acceptCall");
+        if ((openChat != null && !openChat.isEmpty()) || (acceptCall != null && !acceptCall.isEmpty())) {
+            startUrl += "?openChat=" + Uri.encode(openChat != null ? openChat : "")
+                      + "&acceptCall=" + Uri.encode(acceptCall != null ? acceptCall : "");
+        }
+        webView.loadUrl(startUrl);
+    }
+
+    private void pushTokenToWeb() {
+        try {
+            FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> {
+                if (!task.isSuccessful()) return;
+                String token = task.getResult();
+                if (token == null || token.isEmpty()) return;
+                getSharedPreferences("mebook_prefs", MODE_PRIVATE).edit().putString("fcm_token", token).apply();
+                runOnUiThread(() -> {
+                    if (webView != null) {
+                        webView.evaluateJavascript("if(window.onAndroidFcmToken){window.onAndroidFcmToken('" + token + "');}", null);
+                    }
+                });
+            });
+        } catch (Exception ignored) {}
     }
 
     private void requestAllAppPermissions() {
@@ -199,8 +395,33 @@ public class MainActivity extends AppCompatActivity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == FILECHOOSER_RESULTCODE) {
             if (uploadMessage == null) return;
-            uploadMessage.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data));
+            Uri[] results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+            if (results == null && resultCode == RESULT_OK && data != null) {
+                if (data.getData() != null) {
+                    results = new Uri[]{data.getData()};
+                } else if (data.getClipData() != null) {
+                    int count = data.getClipData().getItemCount();
+                    results = new Uri[count];
+                    for (int i = 0; i < count; i++) {
+                        results[i] = data.getClipData().getItemAt(i).getUri();
+                    }
+                }
+            }
+            uploadMessage.onReceiveValue(results);
             uploadMessage = null;
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String openChat = intent.getStringExtra("openChat");
+        String acceptCall = intent.getStringExtra("acceptCall");
+        if (webView != null && ((openChat != null && !openChat.isEmpty()) || (acceptCall != null && !acceptCall.isEmpty()))) {
+            String oc = openChat != null ? openChat : "";
+            String ac = acceptCall != null ? acceptCall : "";
+            webView.evaluateJavascript("if(window.handleNativeAction){window.handleNativeAction('" + oc + "','" + ac + "');}", null);
         }
     }
 
