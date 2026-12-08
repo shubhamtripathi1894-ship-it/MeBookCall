@@ -13,7 +13,6 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Message;
-import android.provider.Settings;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -35,7 +34,7 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
-import com.google.firebase.messaging.FirebaseMessaging;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -62,7 +61,7 @@ public class MainActivity extends AppCompatActivity {
             if (nm != null && !nm.canUseFullScreenIntent() && !sp.getBoolean("asked_fsi", false)) {
                 sp.edit().putBoolean("asked_fsi", true).apply();
                 try {
-                    startActivity(new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:" + getPackageName())));
+                    startActivity(new Intent("android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT", Uri.parse("package:" + getPackageName())));
                 } catch (Exception ignored) {}
             }
         }
@@ -81,7 +80,9 @@ public class MainActivity extends AppCompatActivity {
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setAllowFileAccess(true);
         settings.setAllowContentAccess(true);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        }
 
         String ua = settings.getUserAgentString();
         if (ua != null) {
@@ -225,13 +226,17 @@ public class MainActivity extends AppCompatActivity {
                 popSettings.setJavaScriptEnabled(true);
                 popSettings.setDomStorageEnabled(true);
                 popSettings.setDatabaseEnabled(true);
-                popSettings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    popSettings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                }
                 popSettings.setSupportMultipleWindows(true);
                 popSettings.setJavaScriptCanOpenWindowsAutomatically(true);
 
                 String popUa = popSettings.getUserAgentString();
                 if (popUa != null) popSettings.setUserAgentString(popUa.replace("; wv", ""));
-                cm.setAcceptThirdPartyCookies(popView, true);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    cm.setAcceptThirdPartyCookies(popView, true);
+                }
 
                 LinearLayout box = new LinearLayout(MainActivity.this);
                 box.setOrientation(LinearLayout.VERTICAL);
@@ -333,17 +338,35 @@ public class MainActivity extends AppCompatActivity {
 
     private void pushTokenToWeb() {
         try {
-            FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> {
-                if (!task.isSuccessful()) return;
-                String token = task.getResult();
-                if (token == null || token.isEmpty()) return;
-                getSharedPreferences("mebook_prefs", MODE_PRIVATE).edit().putString("fcm_token", token).apply();
-                runOnUiThread(() -> {
-                    if (webView != null) {
-                        webView.evaluateJavascript("if(window.onAndroidFcmToken){window.onAndroidFcmToken('" + token + "');}", null);
+            Class<?> fmClass = Class.forName("com.google.firebase.messaging.FirebaseMessaging");
+            Object fmInstance = fmClass.getMethod("getInstance").invoke(null);
+            Object taskObj = fmClass.getMethod("getToken").invoke(fmInstance);
+            Class<?> taskClass = Class.forName("com.google.android.gms.tasks.Task");
+            Class<?> listenerClass = Class.forName("com.google.android.gms.tasks.OnCompleteListener");
+            Object proxy = Proxy.newProxyInstance(
+                listenerClass.getClassLoader(),
+                new Class<?>[]{listenerClass},
+                (p, method, args) -> {
+                    if ("onComplete".equals(method.getName()) && args != null && args.length > 0) {
+                        Object task = args[0];
+                        boolean ok = Boolean.TRUE.equals(taskClass.getMethod("isSuccessful").invoke(task));
+                        if (ok) {
+                            Object res = taskClass.getMethod("getResult").invoke(task);
+                            String token = res != null ? res.toString() : "";
+                            if (!token.isEmpty()) {
+                                getSharedPreferences("mebook_prefs", MODE_PRIVATE).edit().putString("fcm_token", token).apply();
+                                runOnUiThread(() -> {
+                                    if (webView != null) {
+                                        webView.evaluateJavascript("if(window.onAndroidFcmToken){window.onAndroidFcmToken('" + token + "');}", null);
+                                    }
+                                });
+                            }
+                        }
                     }
-                });
-            });
+                    return null;
+                }
+            );
+            taskClass.getMethod("addOnCompleteListener", listenerClass).invoke(taskObj, proxy);
         } catch (Exception ignored) {}
     }
 
