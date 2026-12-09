@@ -14,7 +14,7 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Decode Keystore
-        run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > mebook-release2.keystore
+        run: printf '%s' "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > mebook-release2.keystore
       - name: Accept licenses and Build APK
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
