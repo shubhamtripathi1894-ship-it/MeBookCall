@@ -6,8 +6,22 @@ android {
         applicationId 'com.mebook.app'
         minSdk 23
         targetSdk 35
-        versionCode 7
-        versionName '1.6'
+        versionCode 8
+        versionName '1.7'
+    }
+    signingConfigs {
+        release {
+            storeFile file("../mebook-release2.keystore")
+            storePassword System.getenv("KEYSTORE_PASSWORD")
+            keyAlias System.getenv("KEY_ALIAS")
+            keyPassword System.getenv("KEY_PASSWORD")
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+        }
     }
 }
 dependencies {
